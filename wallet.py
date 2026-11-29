@@ -11,12 +11,12 @@ This module owns exactly three things:
 It does **not** touch the chain, the keystore in ``mvp/codes/keys/`` or any
 validator identity. Those are separate concerns with separate lifetimes.
 
-Why the address encoding is imported and not copied
----------------------------------------------------
-``keyfmt.py`` is the single definition of a Datong Key. Copying it here would
-create a second implementation that drifts the first time either side changes.
-The import is read-only: nothing in ``mvp/`` is modified, and this module never
-writes there.
+Why the address encoding is a separate module
+---------------------------------------------
+``datongkey.py`` holds the address format so this repository is self-contained:
+a plain clone runs, with no dependency on the chain tree. It is a copy of the
+address half of ``mvp/codes/keyfmt.py``, and ``test_datongkey.py`` compares the
+two whenever the chain code is reachable, so the copy cannot drift silently.
 
 Seed file
 ---------
@@ -39,7 +39,25 @@ import os
 import stat
 import sys
 
+import datongkey
 import slip10
+
+# A stale or unrelated module in the same directory fails later with a bare
+# AttributeError, which points at the wrong file. Catch both here and name the
+# module that was actually imported.
+if not hasattr(slip10, "MAX_INDEX"):
+    raise SystemExit(
+        "error: the imported 'slip10' is not this project's module "
+        f"({getattr(slip10, '__file__', 'unknown')}).\n"
+        "  -- keep slip10.py next to wallet.py."
+    )
+
+if not hasattr(datongkey, "DATONG_CHARS"):
+    raise SystemExit(
+        "error: the imported 'datongkey' is not this project's module "
+        f"({getattr(datongkey, '__file__', 'unknown')}).\n"
+        "  -- keep datongkey.py next to wallet.py."
+    )
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -54,16 +72,6 @@ PURPOSE = 44
 #: Path template. ``x`` is the account index.
 ACCOUNT_PATH = "m/44'/{coin}'/{index}'"
 
-#: The chain's key encoding lives here. Read-only.
-_MVP_CODES = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mvp", "codes"
-)
-
-# Make the chain code importable without copying it. Idempotent, and touches
-# nothing inside mvp/ -- the directory is only added to sys.path.
-if os.path.isdir(_MVP_CODES) and _MVP_CODES not in sys.path:
-    sys.path.insert(0, _MVP_CODES)
-
 SEED_BYTES = 16
 SEED_HEX_LEN = 32
 SEED_WORDS = 12
@@ -74,30 +82,6 @@ MAX_ACCOUNT = slip10.MAX_INDEX
 
 class WalletError(RuntimeError):
     """Raised for any wallet-level failure. Never return a partial value."""
-
-
-# ---------------------------------------------------------------------------
-# keyfmt (read-only import from the chain code)
-# ---------------------------------------------------------------------------
-
-_keyfmt = None
-
-
-def _keyfmt_module():
-    """Import ``keyfmt`` from ``mvp/codes`` without modifying anything there."""
-    global _keyfmt
-    if _keyfmt is not None:
-        return _keyfmt
-    try:
-        import keyfmt as mod
-    except ImportError as exc:
-        raise WalletError(
-            f"cannot import keyfmt from {_MVP_CODES}: {exc}\n"
-            f"  -- the address encoding lives with the chain code; this wallet "
-            f"only reads it."
-        ) from exc
-    _keyfmt = mod
-    return _keyfmt
 
 
 # ---------------------------------------------------------------------------
@@ -251,13 +235,12 @@ def derive(index: int, seed: bytes | None = None) -> dict[str, str]:
         seed = load_master()
     priv, _ = slip10.derive_path(seed, path)
     pub_hex = slip10.pubkey_from_priv(priv).hex()
-    keyfmt = _keyfmt_module()
     return {
         "index": str(index),
         "path": path,
         "seed": priv.hex(),
         "pubkey": pub_hex,
-        "datong": keyfmt.pubkey_to_datong(pub_hex),
+        "datong": datongkey.pubkey_to_datong(pub_hex),
     }
 
 
